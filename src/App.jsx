@@ -208,6 +208,134 @@ function UserApp() {
 
 function AuthScreen({ mode, setMode, form, setForm, busy, error, onSubmit }) {
   const rememberedUsername = window.localStorage.getItem(LAST_USERNAME_KEY) || "";
+  const [forgotStep, setForgotStep] = useState(0); // 0=hidden, 1=username, 2=answer+newpass
+  const [forgotUsername, setForgotUsername] = useState("");
+  const [securityQuestion, setSecurityQuestion] = useState("");
+  const [forgotAnswer, setForgotAnswer] = useState("");
+  const [forgotNewPassword, setForgotNewPassword] = useState("");
+  const [forgotBusy, setForgotBusy] = useState("");
+  const [forgotError, setForgotError] = useState("");
+  const [forgotSuccess, setForgotSuccess] = useState("");
+
+  async function loadSecurityQuestion() {
+    setForgotError("");
+    setForgotBusy("正在查找...");
+    try {
+      const result = await api(`/api/auth/security-question?username=${encodeURIComponent(forgotUsername.trim())}`);
+      setSecurityQuestion(result.question);
+      setForgotStep(2);
+    } catch (requestError) {
+      setForgotError(requestError.message);
+    } finally {
+      setForgotBusy("");
+    }
+  }
+
+  async function submitResetPassword(event) {
+    event.preventDefault();
+    setForgotBusy("正在重置密码...");
+    setForgotError("");
+    try {
+      const result = await api("/api/auth/reset-password", {
+        method: "POST",
+        body: JSON.stringify({ username: forgotUsername.trim(), answer: forgotAnswer, newPassword: forgotNewPassword }),
+      });
+      setForgotSuccess(result.message || "密码已重置，请使用新密码登录。");
+      setForgotStep(0);
+      setForgotUsername("");
+      setForgotAnswer("");
+      setForgotNewPassword("");
+      setMode("login");
+    } catch (requestError) {
+      setForgotError(requestError.message);
+    } finally {
+      setForgotBusy("");
+    }
+  }
+
+  // Forgot password flow
+  if (forgotStep > 0) {
+    return (
+      <div className="login-shell">
+        <div className="login-card auth-card">
+          <div className="auth-orb auth-orb-left" />
+          <div className="auth-orb auth-orb-right" />
+          <div className="section-note">{APP_NAME}</div>
+          <div className="meta-title" style={{ fontSize: 26, marginTop: 10 }}>找回密码</div>
+
+          {forgotStep === 1 ? (
+            <>
+              <p className="meta-subtitle auth-copy">输入你的用户名，我们会查找你设置的密保问题。</p>
+              <div className="field">
+                <label>用户名</label>
+                <input
+                  className="text-input"
+                  value={forgotUsername}
+                  onChange={(event) => setForgotUsername(event.target.value)}
+                  placeholder="请输入注册时的用户名"
+                />
+              </div>
+              {forgotError ? <div className="error-text">{forgotError}</div> : null}
+              {forgotBusy ? <div className="section-note">{forgotBusy}</div> : null}
+              <div className="button-row" style={{ marginTop: 10 }}>
+                <button type="button" className="primary-button" onClick={loadSecurityQuestion}>下一步</button>
+                <button type="button" className="ghost-button" onClick={() => { setForgotStep(0); setForgotError(""); }}>返回登录</button>
+              </div>
+            </>
+          ) : null}
+
+          {forgotStep === 2 ? (
+            <form onSubmit={submitResetPassword}>
+              <p className="meta-subtitle auth-copy">请回答你之前设置的密保问题。</p>
+              <div className="field">
+                <label>密保问题</label>
+                <div className="security-question-display">{securityQuestion}</div>
+              </div>
+              <div className="field">
+                <label>密保答案</label>
+                <input
+                  className="text-input"
+                  value={forgotAnswer}
+                  onChange={(event) => setForgotAnswer(event.target.value)}
+                  placeholder="请输入你的密保答案"
+                />
+              </div>
+              <div className="field">
+                <label>新密码</label>
+                <input
+                  className="text-input"
+                  type="password"
+                  value={forgotNewPassword}
+                  onChange={(event) => setForgotNewPassword(event.target.value)}
+                  placeholder="至少 6 位"
+                />
+              </div>
+              {forgotError ? <div className="error-text">{forgotError}</div> : null}
+              {forgotBusy ? <div className="section-note">{forgotBusy}</div> : null}
+              <div className="button-row" style={{ marginTop: 10 }}>
+                <button type="submit" className="primary-button">重置密码</button>
+                <button type="button" className="ghost-button" onClick={() => { setForgotStep(1); setForgotError(""); }}>返回上一步</button>
+              </div>
+            </form>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  // Show forgot success message
+  if (forgotSuccess) {
+    return (
+      <div className="login-shell">
+        <div className="login-card auth-card" style={{ textAlign: "center" }}>
+          <div className="section-note">{APP_NAME}</div>
+          <div className="meta-title" style={{ fontSize: 26, marginTop: 10 }}>密码已重置</div>
+          <p className="meta-subtitle auth-copy">{forgotSuccess}</p>
+          <button type="button" className="primary-button" style={{ marginTop: 16 }} onClick={() => setForgotSuccess("")}>返回登录</button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="login-shell">
@@ -278,6 +406,18 @@ function AuthScreen({ mode, setMode, form, setForm, busy, error, onSubmit }) {
         <button type="submit" className="primary-button" style={{ width: "100%", marginTop: 6 }}>
           {mode === "login" ? "进入应用" : "创建账号并进入"}
         </button>
+
+        {mode === "login" ? (
+          <div style={{ textAlign: "center", marginTop: 12 }}>
+            <button
+              type="button"
+              className="ghost-button forgot-password-link"
+              onClick={() => { setForgotStep(1); setForgotError(""); setForgotUsername(form.username || ""); }}
+            >
+              忘记密码？
+            </button>
+          </div>
+        ) : null}
       </form>
     </div>
   );
@@ -317,6 +457,7 @@ function FamilyCareApp({ user, onLogout, onUnauthorized }) {
   const [error, setError] = useState("");
   const [serverUpdate, setServerUpdate] = useState(null);
   const [dismissedUpdateId, setDismissedUpdateId] = useState("");
+  const [showSettings, setShowSettings] = useState(false);
   const currentMonthKey = getMonthKey(new Date());
 
   useEffect(() => {
@@ -707,6 +848,9 @@ function FamilyCareApp({ user, onLogout, onUnauthorized }) {
                 <IllustrationIcon name="clover" className="inline-art-icon" />
                 <span>{user?.username}</span>
               </div>
+              <button type="button" className="ghost-button settings-button" onClick={() => setShowSettings(true)} title="设置">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              </button>
               <button type="button" className="ghost-button" onClick={onLogout}>退出登录</button>
             </div>
           </div>
@@ -802,6 +946,15 @@ function FamilyCareApp({ user, onLogout, onUnauthorized }) {
       </nav>
 
       {toastMood ? <MoodToast mood={toastMood} /> : null}
+
+      {showSettings ? (
+        <SettingsPanel
+          user={user}
+          onClose={() => setShowSettings(false)}
+          onUnauthorized={onUnauthorized}
+          onLogout={onLogout}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1297,10 +1450,19 @@ function ExpenseTab({
 
 function AdminApp() {
   const [checkingSession, setCheckingSession] = useState(true);
-  const [authenticated, setAuthenticated] = useState(false);
+  const [adminAuthenticated, setAdminAuthenticated] = useState(false);
+  const [userAuthenticated, setUserAuthenticated] = useState(false);
+  const [adminUser, setAdminUser] = useState(null);
+  // User login form
+  const [userForm, setUserForm] = useState({ username: "", password: "" });
+  const [userMode, setUserMode] = useState("login");
+  const [userError, setUserError] = useState("");
+  const [userBusy, setUserBusy] = useState("");
+  // Admin passcode form
   const [passcode, setPasscode] = useState("");
-  const [loginError, setLoginError] = useState("");
-  const [busy, setBusy] = useState("");
+  const [passcodeError, setPasscodeError] = useState("");
+  const [passcodeBusy, setPasscodeBusy] = useState("");
+  // Admin data
   const [filterStatus, setFilterStatus] = useState("pending");
   const [moods, setMoods] = useState([]);
   const [selectedMoodId, setSelectedMoodId] = useState("");
@@ -1320,20 +1482,20 @@ function AdminApp() {
   }, []);
 
   useEffect(() => {
-    if (!authenticated) {
+    if (!adminAuthenticated || !userAuthenticated) {
       return;
     }
     loadAdminMoods(filterStatus);
     loadAdminUpdate();
-  }, [authenticated, filterStatus]);
+  }, [adminAuthenticated, userAuthenticated, filterStatus]);
 
   useEffect(() => {
-    if (!authenticated || !selectedMoodId) {
+    if (!adminAuthenticated || !selectedMoodId) {
       setSelectedMood(null);
       return;
     }
     loadMoodDetail(selectedMoodId);
-  }, [authenticated, selectedMoodId]);
+  }, [adminAuthenticated, selectedMoodId]);
 
   useEffect(() => {
     if (!moods.length) {
@@ -1351,11 +1513,68 @@ function AdminApp() {
   async function checkSession() {
     try {
       const result = await api("/api/admin/session");
-      setAuthenticated(Boolean(result.authenticated));
+      setAdminAuthenticated(Boolean(result.authenticated));
+      setUserAuthenticated(Boolean(result.user));
+      setAdminUser(result.user || null);
     } catch {
-      setAuthenticated(false);
+      setAdminAuthenticated(false);
+      setUserAuthenticated(false);
     } finally {
       setCheckingSession(false);
+    }
+  }
+
+  async function submitUserLogin(event) {
+    event.preventDefault();
+    setUserBusy("正在登录...");
+    setUserError("");
+    try {
+      const result = await api(userMode === "login" ? "/api/auth/login" : "/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify(userForm),
+      });
+      setUserAuthenticated(true);
+      setAdminUser(result.user || null);
+      setUserForm({ username: "", password: "" });
+    } catch (requestError) {
+      setUserError(requestError.message);
+    } finally {
+      setUserBusy("");
+    }
+  }
+
+  async function submitAdminLogin(event) {
+    event.preventDefault();
+    setPasscodeBusy("正在验证...");
+    setPasscodeError("");
+    try {
+      await api("/api/admin/login", { method: "POST", body: JSON.stringify({ passcode }) });
+      setAdminAuthenticated(true);
+      setPasscode("");
+      setNotice("已进入开发者后台。");
+    } catch (requestError) {
+      setPasscodeError(requestError.message);
+    } finally {
+      setPasscodeBusy("");
+    }
+  }
+
+  async function logout() {
+    setPasscodeBusy("正在退出...");
+    try {
+      await api("/api/admin/logout", { method: "POST" });
+      await api("/api/auth/logout", { method: "POST" });
+      setAdminAuthenticated(false);
+      setUserAuthenticated(false);
+      setAdminUser(null);
+      setMoods([]);
+      setSelectedMoodId("");
+      setSelectedMood(null);
+      setReplyText("");
+      setNotice("");
+      setPublishedUpdate(null);
+    } finally {
+      setPasscodeBusy("");
     }
   }
 
@@ -1365,7 +1584,7 @@ function AdminApp() {
       const result = await api(`/api/admin/moods?status=${status}&limit=${limit}`);
       setMoods(result.items || []);
     } catch (requestError) {
-      setLoginError(requestError.message);
+      setPasscodeError(requestError.message);
     }
   }
 
@@ -1374,7 +1593,7 @@ function AdminApp() {
       const result = await api(`/api/admin/moods/${moodId}`);
       setSelectedMood(result.mood || null);
     } catch (requestError) {
-      setLoginError(requestError.message);
+      setPasscodeError(requestError.message);
     }
   }
 
@@ -1383,41 +1602,7 @@ function AdminApp() {
       const result = await api("/api/admin/app-update");
       setPublishedUpdate(result.update || null);
     } catch (requestError) {
-      setLoginError(requestError.message);
-    }
-  }
-
-  async function login(event) {
-    event.preventDefault();
-    setBusy("正在登录...");
-    setLoginError("");
-    try {
-      await api("/api/admin/login", { method: "POST", body: JSON.stringify({ passcode }) });
-      setAuthenticated(true);
-      setPasscode("");
-      setNotice("已进入开发者后台。");
-      await loadAdminMoods(filterStatus);
-      await loadAdminUpdate();
-    } catch (requestError) {
-      setLoginError(requestError.message);
-    } finally {
-      setBusy("");
-    }
-  }
-
-  async function logout() {
-    setBusy("正在退出...");
-    try {
-      await api("/api/admin/logout", { method: "POST" });
-      setAuthenticated(false);
-      setMoods([]);
-      setSelectedMoodId("");
-      setSelectedMood(null);
-      setReplyText("");
-      setNotice("");
-      setPublishedUpdate(null);
-    } finally {
-      setBusy("");
+      setPasscodeError(requestError.message);
     }
   }
 
@@ -1425,8 +1610,8 @@ function AdminApp() {
     if (!selectedMoodId) {
       return;
     }
-    setBusy("正在发布回复...");
-    setLoginError("");
+    setPasscodeBusy("正在发布回复...");
+    setPasscodeError("");
     try {
       const result = await api(`/api/admin/moods/${selectedMoodId}/replies`, { method: "POST", body: JSON.stringify({ content: replyText }) });
       setReplyText("");
@@ -1445,9 +1630,9 @@ function AdminApp() {
         await loadMoodDetail(selectedMoodId);
       }
     } catch (requestError) {
-      setLoginError(requestError.message);
+      setPasscodeError(requestError.message);
     } finally {
-      setBusy("");
+      setPasscodeBusy("");
     }
   }
 
@@ -1456,8 +1641,8 @@ function AdminApp() {
       return;
     }
 
-    setBusy(nextStatus === "ignored" ? "正在设为暂不回复..." : "正在恢复待回复...");
-    setLoginError("");
+    setPasscodeBusy(nextStatus === "ignored" ? "正在设为暂不回复..." : "正在恢复待回复...");
+    setPasscodeError("");
     try {
       const result = await api(`/api/admin/moods/${selectedMoodId}/status`, {
         method: "POST",
@@ -1479,9 +1664,9 @@ function AdminApp() {
         setSelectedMoodId(nextItems[0]?.id || "");
       }
     } catch (requestError) {
-      setLoginError(requestError.message);
+      setPasscodeError(requestError.message);
     } finally {
-      setBusy("");
+      setPasscodeBusy("");
     }
   }
 
@@ -1495,8 +1680,8 @@ function AdminApp() {
       return;
     }
 
-    setBusy("正在清空历史记录...");
-    setLoginError("");
+    setPasscodeBusy("正在清空历史记录...");
+    setPasscodeError("");
     try {
       await api("/api/admin/moods/history", { method: "DELETE" });
       setMoods([]);
@@ -1505,16 +1690,16 @@ function AdminApp() {
       setReplyText("");
       setNotice("历史心情记录已清空。");
     } catch (requestError) {
-      setLoginError(requestError.message);
+      setPasscodeError(requestError.message);
     } finally {
-      setBusy("");
+      setPasscodeBusy("");
     }
   }
 
   async function publishAppUpdate(event) {
     event.preventDefault();
-    setBusy("正在推送更新通知...");
-    setLoginError("");
+    setPasscodeBusy("正在推送更新通知...");
+    setPasscodeError("");
     try {
       const result = await api("/api/admin/app-update", {
         method: "POST",
@@ -1523,9 +1708,9 @@ function AdminApp() {
       setPublishedUpdate(result.update || null);
       setNotice("更新通知已推送到客户端。");
     } catch (requestError) {
-      setLoginError(requestError.message);
+      setPasscodeError(requestError.message);
     } finally {
-      setBusy("");
+      setPasscodeBusy("");
     }
   }
 
@@ -1539,21 +1724,54 @@ function AdminApp() {
     );
   }
 
-  if (!authenticated) {
+  // Step 1: User login
+  if (!userAuthenticated) {
     return (
       <div className="login-shell">
-        <form className="login-card" onSubmit={login}>
+        <form className="login-card auth-card" onSubmit={submitUserLogin}>
+          <div className="auth-orb auth-orb-left" />
+          <div className="auth-orb auth-orb-right" />
           <div className="section-note">{APP_NAME}</div>
-          <div className="meta-title" style={{ fontSize: 30, marginTop: 8 }}>开发者后台</div>
+          <div className="meta-title" style={{ fontSize: 28, marginTop: 10 }}>开发者后台</div>
+          <p className="meta-subtitle auth-copy">请先登录你的用户账号，再输入管理员口令。</p>
+          <div className="toggle-row auth-toggle">
+            <button type="button" className={`pill-button ${userMode === "login" ? "active" : ""}`} onClick={() => setUserMode("login")}>登录</button>
+            <button type="button" className={`pill-button ${userMode === "register" ? "active" : ""}`} onClick={() => setUserMode("register")}>注册</button>
+          </div>
+          <div className="field">
+            <label>用户名</label>
+            <input className="text-input" value={userForm.username} onChange={(event) => setUserForm((prev) => ({ ...prev, username: event.target.value }))} placeholder="输入用户名" autoComplete="username" />
+          </div>
+          <div className="field">
+            <label>密码</label>
+            <input className="text-input" type="password" value={userForm.password} onChange={(event) => setUserForm((prev) => ({ ...prev, password: event.target.value }))} placeholder="输入密码" autoComplete={userMode === "login" ? "current-password" : "new-password"} />
+          </div>
+          {userError ? <div className="error-text">{userError}</div> : null}
+          {userBusy ? <div className="section-note">{userBusy}</div> : null}
+          <button type="submit" className="primary-button" style={{ width: "100%", marginTop: 6 }}>
+            {userMode === "login" ? "登录用户账号" : "注册并继续"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  // Step 2: Admin passcode
+  if (!adminAuthenticated) {
+    return (
+      <div className="login-shell">
+        <form className="login-card" onSubmit={submitAdminLogin}>
+          <div className="section-note">{APP_NAME}</div>
+          <div className="meta-title" style={{ fontSize: 28, marginTop: 8 }}>管理员验证</div>
           <p className="meta-subtitle" style={{ marginTop: 10, lineHeight: 1.8 }}>
-            输入口令后，可以查看心情记录，并手动发布回复。
+            已登录为 <strong>{adminUser?.username}</strong>。请输入管理员口令以继续。
           </p>
           <div className="field" style={{ marginTop: 20 }}>
-            <label>开发者口令</label>
+            <label>管理员口令</label>
             <input className="text-input" type="password" value={passcode} onChange={(event) => setPasscode(event.target.value)} placeholder="请输入口令" />
           </div>
-          {loginError ? <div className="error-text">{loginError}</div> : null}
-          {busy ? <div className="section-note">{busy}</div> : null}
+          {passcodeError ? <div className="error-text">{passcodeError}</div> : null}
+          {passcodeBusy ? <div className="section-note">{passcodeBusy}</div> : null}
           <button type="submit" className="primary-button" style={{ width: "100%", marginTop: 8 }}>进入后台</button>
         </form>
       </div>
@@ -1564,21 +1782,25 @@ function AdminApp() {
     <div className="admin-shell">
       <div className="header-card" style={{ position: "static", marginBottom: 18 }}>
         <div className="date-row">
-          <span>开发者后台</span>
+          <span>开发者后台 · {adminUser?.username}</span>
           <button type="button" className="ghost-button" onClick={logout}>退出</button>
         </div>
         <div className="greeting-row">
           <div>
             <h1 style={{ marginTop: 12 }}>手动回复心情诉求</h1>
-            <div className="section-note">待处理会优先显示。发布后，前台会在应用内看到新的回复提醒。</div>
+            <div className="section-note">
+              {adminUser?.familyId
+                ? "当前仅显示你所在家庭的心情记录。"
+                : "你还未加入家庭空间，将显示所有记录。建议先创建或加入家庭。"}
+            </div>
           </div>
           <div className="leaf-badge"><IllustrationIcon name="message" /></div>
         </div>
       </div>
 
-      {loginError ? <div className="error-text" style={{ marginBottom: 12 }}>{loginError}</div> : null}
+      {passcodeError ? <div className="error-text" style={{ marginBottom: 12 }}>{passcodeError}</div> : null}
       {notice ? <div className="success-text" style={{ marginBottom: 12 }}>{notice}</div> : null}
-      {busy ? <div className="section-note" style={{ marginBottom: 12 }}>{busy}</div> : null}
+      {passcodeBusy ? <div className="section-note" style={{ marginBottom: 12 }}>{passcodeBusy}</div> : null}
 
       <div className="admin-toolbar" style={{ marginBottom: 16 }}>
         <button type="button" className={`pill-button ${filterStatus === "pending" ? "active" : ""}`} onClick={() => setFilterStatus("pending")}>待处理</button>
@@ -2002,6 +2224,313 @@ function IllustrationIcon({ name, className = "" }) {
         {content}
       </svg>
     </span>
+  );
+}
+
+function SettingsPanel({ user, onClose, onUnauthorized, onLogout }) {
+  const [tab, setTab] = useState("family");
+  const [family, setFamily] = useState(null);
+  const [members, setMembers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [feedback, setFeedback] = useState("");
+  // Family form
+  const [familyName, setFamilyName] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
+  // Password form
+  const [oldPassword, setOldPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  // Security question form
+  const [securityQuestion, setSecurityQuestion] = useState("");
+  const [securityAnswer, setSecurityAnswer] = useState("");
+
+  useEffect(() => {
+    loadFamily();
+  }, []);
+
+  async function loadFamily() {
+    setLoading(true);
+    try {
+      const result = await api("/api/family");
+      setFamily(result.family);
+      setMembers(result.members || []);
+    } catch (requestError) {
+      handleRequestError(requestError, onUnauthorized, setError);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function createFamily() {
+    setBusy("正在创建家庭...");
+    setError("");
+    setFeedback("");
+    try {
+      const result = await api("/api/family", { method: "POST", body: JSON.stringify({ name: familyName.trim() }) });
+      setFamily(result.family);
+      setMembers(result.members || []);
+      setFamilyName("");
+      setFeedback("家庭空间已创建。");
+    } catch (requestError) {
+      handleRequestError(requestError, onUnauthorized, setError);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function joinFamily() {
+    setBusy("正在加入家庭...");
+    setError("");
+    setFeedback("");
+    try {
+      const result = await api("/api/family/join", { method: "POST", body: JSON.stringify({ inviteCode: inviteCode.trim() }) });
+      setFamily(result.family);
+      setMembers(result.members || []);
+      setInviteCode("");
+      setFeedback("已加入家庭空间。");
+    } catch (requestError) {
+      handleRequestError(requestError, onUnauthorized, setError);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function leaveFamily() {
+    if (!window.confirm("确定要退出当前家庭空间吗？")) return;
+    setBusy("正在退出...");
+    setError("");
+    try {
+      await api("/api/family/leave", { method: "POST" });
+      setFamily(null);
+      setMembers([]);
+      setFeedback("已退出家庭空间。");
+    } catch (requestError) {
+      handleRequestError(requestError, onUnauthorized, setError);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function regenerateCode() {
+    setBusy("正在重新生成邀请码...");
+    setError("");
+    try {
+      const result = await api("/api/family/regenerate-code", { method: "POST" });
+      setFamily(result.family);
+      setFeedback("邀请码已更新。");
+    } catch (requestError) {
+      handleRequestError(requestError, onUnauthorized, setError);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function changePassword(event) {
+    event.preventDefault();
+    if (newPassword !== confirmPassword) {
+      setError("两次输入的新密码不一致。");
+      return;
+    }
+    setBusy("正在修改密码...");
+    setError("");
+    setFeedback("");
+    try {
+      const result = await api("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({ oldPassword, newPassword }),
+      });
+      setOldPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setFeedback(result.message || "密码已修改。");
+    } catch (requestError) {
+      handleRequestError(requestError, onUnauthorized, setError);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function setupSecurity(event) {
+    event.preventDefault();
+    setBusy("正在保存密保...");
+    setError("");
+    setFeedback("");
+    try {
+      await api("/api/auth/setup-security", {
+        method: "POST",
+        body: JSON.stringify({ question: securityQuestion, answer: securityAnswer }),
+      });
+      setSecurityQuestion("");
+      setSecurityAnswer("");
+      setFeedback("密保问题已保存，忘记密码时可以用它来重置。");
+    } catch (requestError) {
+      handleRequestError(requestError, onUnauthorized, setError);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function copyInviteCode() {
+    if (!family?.inviteCode) return;
+    try {
+      await navigator.clipboard.writeText(family.inviteCode);
+      setFeedback("邀请码已复制到剪贴板。");
+    } catch {
+      setFeedback(`邀请码：${family.inviteCode}`);
+    }
+  }
+
+  return (
+    <div className="settings-overlay" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div className="settings-panel">
+        <div className="settings-header">
+          <h2>设置</h2>
+          <button type="button" className="ghost-button settings-close" onClick={onClose}>&times;</button>
+        </div>
+
+        <div className="toggle-row" style={{ marginBottom: 16 }}>
+          <button type="button" className={`pill-button ${tab === "family" ? "active" : ""}`} onClick={() => { setTab("family"); setError(""); setFeedback(""); }}>
+            <IllustrationIcon name="home" className="inline-art-icon" /> 家庭空间
+          </button>
+          <button type="button" className={`pill-button ${tab === "security" ? "active" : ""}`} onClick={() => { setTab("security"); setError(""); setFeedback(""); }}>
+            <IllustrationIcon name="clover" className="inline-art-icon" /> 账号安全
+          </button>
+        </div>
+
+        {error ? <div className="error-text" style={{ marginBottom: 10 }}>{error}</div> : null}
+        {feedback ? <div className="success-text" style={{ marginBottom: 10 }}>{feedback}</div> : null}
+        {busy ? <div className="section-note" style={{ marginBottom: 10 }}>{busy}</div> : null}
+
+        {tab === "family" ? (
+          <div className="settings-content">
+            {loading ? (
+              <div className="empty-card">正在加载...</div>
+            ) : family ? (
+              <>
+                <section className="family-info-card">
+                  <div className="section-title">
+                    <h3>{family.name}</h3>
+                    <span className="section-note">{members.length} 位成员</span>
+                  </div>
+                  <div className="family-invite">
+                    <span className="section-note">邀请码</span>
+                    <div className="invite-code-row">
+                      <span className="invite-code">{family.inviteCode}</span>
+                      <button type="button" className="secondary-button" style={{ minHeight: 36, padding: "0 12px" }} onClick={copyInviteCode}>复制</button>
+                      {family.createdBy === user?.id ? (
+                        <button type="button" className="ghost-button" style={{ minHeight: 36, padding: "0 12px" }} onClick={regenerateCode}>刷新</button>
+                      ) : null}
+                    </div>
+                    <div className="meta-subtitle">把这个邀请码分享给家人，他们注册后输入即可加入。</div>
+                  </div>
+                  <div className="family-members">
+                    <div className="section-note" style={{ marginBottom: 8 }}>家庭成员</div>
+                    {members.map((member) => (
+                      <div className="member-item" key={member.id}>
+                        <IllustrationIcon name="clover" className="inline-art-icon" />
+                        <span>{member.username}</span>
+                        {member.id === family.createdBy ? <span className="member-badge">创建者</span> : null}
+                        {member.id === user?.id ? <span className="member-badge self">我</span> : null}
+                      </div>
+                    ))}
+                  </div>
+                  <button type="button" className="ghost-button" style={{ width: "100%", marginTop: 14 }} onClick={leaveFamily}>退出家庭</button>
+                </section>
+              </>
+            ) : (
+              <>
+                <section className="family-create-card">
+                  <div className="section-title">
+                    <h3>创建家庭空间</h3>
+                  </div>
+                  <div className="meta-subtitle" style={{ marginBottom: 12 }}>创建后可以获得一个邀请码，分享给家人加入。</div>
+                  <div className="field">
+                    <label>家庭名称</label>
+                    <input
+                      className="text-input"
+                      value={familyName}
+                      onChange={(event) => setFamilyName(event.target.value)}
+                      placeholder="例如：我们的小家"
+                      maxLength={20}
+                    />
+                  </div>
+                  <button type="button" className="primary-button" style={{ width: "100%" }} onClick={createFamily} disabled={!familyName.trim()}>创建家庭</button>
+                </section>
+
+                <div className="divider"><span>或者</span></div>
+
+                <section className="family-join-card">
+                  <div className="section-title">
+                    <h3>加入家庭空间</h3>
+                  </div>
+                  <div className="meta-subtitle" style={{ marginBottom: 12 }}>输入家人分享的邀请码即可加入。</div>
+                  <div className="field">
+                    <label>邀请码</label>
+                    <input
+                      className="text-input"
+                      value={inviteCode}
+                      onChange={(event) => setInviteCode(event.target.value.toUpperCase())}
+                      placeholder="6 位字母数字"
+                      maxLength={8}
+                      style={{ textTransform: "uppercase", letterSpacing: "0.1em" }}
+                    />
+                  </div>
+                  <button type="button" className="primary-button" style={{ width: "100%" }} onClick={joinFamily} disabled={!inviteCode.trim()}>加入家庭</button>
+                </section>
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {tab === "security" ? (
+          <div className="settings-content">
+            <section className="password-change-card">
+              <div className="section-title">
+                <h3>修改密码</h3>
+              </div>
+              <div className="meta-subtitle" style={{ marginBottom: 12 }}>修改后，其他已登录的设备将自动退出，需要重新登录。</div>
+              <form onSubmit={changePassword}>
+                <div className="field">
+                  <label>当前密码</label>
+                  <input className="text-input" type="password" value={oldPassword} onChange={(event) => setOldPassword(event.target.value)} placeholder="输入当前密码" />
+                </div>
+                <div className="field">
+                  <label>新密码</label>
+                  <input className="text-input" type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="至少 6 位" />
+                </div>
+                <div className="field">
+                  <label>确认新密码</label>
+                  <input className="text-input" type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="再次输入新密码" />
+                </div>
+                <button type="submit" className="primary-button" style={{ width: "100%" }}>确认修改</button>
+              </form>
+            </section>
+
+            <div className="divider"><span>密保设置</span></div>
+
+            <section className="security-setup-card">
+              <div className="section-title">
+                <h3>设置密保问题</h3>
+              </div>
+              <div className="meta-subtitle" style={{ marginBottom: 12 }}>忘记密码时，可以通过密保问题来重置。建议设置一个只有你知道答案的问题。</div>
+              <form onSubmit={setupSecurity}>
+                <div className="field">
+                  <label>密保问题</label>
+                  <input className="text-input" value={securityQuestion} onChange={(event) => setSecurityQuestion(event.target.value)} placeholder="例如：我的第一只宠物叫什么？" maxLength={60} />
+                </div>
+                <div className="field">
+                  <label>密保答案</label>
+                  <input className="text-input" value={securityAnswer} onChange={(event) => setSecurityAnswer(event.target.value)} placeholder="输入你的答案" maxLength={60} />
+                </div>
+                <button type="submit" className="primary-button" style={{ width: "100%" }} disabled={!securityQuestion.trim() || !securityAnswer.trim()}>保存密保</button>
+              </form>
+            </section>
+          </div>
+        ) : null}
+      </div>
+    </div>
   );
 }
 

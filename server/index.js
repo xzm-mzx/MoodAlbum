@@ -173,7 +173,31 @@ db.exec(`
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS families (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    invite_code TEXT NOT NULL UNIQUE,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (created_by) REFERENCES users(id)
+  );
 `);
+
+// Add columns to users table if they don't exist (migration)
+const userColumns = db.prepare("PRAGMA table_info(users)").all().map((col) => col.name);
+if (!userColumns.includes("password_version")) {
+  db.exec("ALTER TABLE users ADD COLUMN password_version INTEGER NOT NULL DEFAULT 1");
+}
+if (!userColumns.includes("security_question")) {
+  db.exec("ALTER TABLE users ADD COLUMN security_question TEXT DEFAULT ''");
+}
+if (!userColumns.includes("security_answer_hash")) {
+  db.exec("ALTER TABLE users ADD COLUMN security_answer_hash TEXT DEFAULT ''");
+}
+if (!userColumns.includes("family_id")) {
+  db.exec("ALTER TABLE users ADD COLUMN family_id TEXT DEFAULT NULL REFERENCES families(id)");
+}
 
 const app = express();
 app.use(express.json({ limit: "1mb" }));
@@ -245,6 +269,7 @@ function createUserSessionCookie(user) {
       kind: "user",
       userId: user.id,
       username: user.username,
+      passwordVersion: user.passwordVersion || 1,
     },
     USER_SESSION_SECONDS
   );
@@ -284,6 +309,20 @@ function requireAdmin(req, res, next) {
     res.status(401).json({ error: "需要先登录开发者后台。" });
     return;
   }
+  next();
+}
+
+function requireAdminPlusUser(req, res, next) {
+  if (!readAdminSession(req)) {
+    res.status(401).json({ error: "需要先登录开发者后台。" });
+    return;
+  }
+  const user = restoreUserSession(req, res, { refresh: true });
+  if (!user) {
+    res.status(401).json({ error: "请先登录用户账号。" });
+    return;
+  }
+  req.user = user;
   next();
 }
 
@@ -371,7 +410,7 @@ function getUserByUsername(username) {
   return db
     .prepare(
       `
-        SELECT id, username, password_hash, created_at
+        SELECT id, username, password_hash, password_version, security_question, security_answer_hash, family_id, created_at
         FROM users
         WHERE username = ?
       `
@@ -383,7 +422,7 @@ function getUserById(userId) {
   return db
     .prepare(
       `
-        SELECT id, username, password_hash, created_at
+        SELECT id, username, password_hash, password_version, security_question, security_answer_hash, family_id, created_at
         FROM users
         WHERE id = ?
       `
@@ -405,6 +444,14 @@ function restoreUserSession(req, res, { refresh = false } = {}) {
     return null;
   }
 
+  // Invalidate sessions from before a password change
+  if (payload.passwordVersion !== user.password_version) {
+    if (res) {
+      writeCookies(res, [clearCookie(res, USER_COOKIE)]);
+    }
+    return null;
+  }
+
   if (refresh && res) {
     writeCookies(res, [
       setCookie(
@@ -413,6 +460,7 @@ function restoreUserSession(req, res, { refresh = false } = {}) {
         createUserSessionCookie({
           id: user.id,
           username: user.username,
+          passwordVersion: user.password_version,
         }),
         USER_SESSION_SECONDS
       ),
@@ -422,6 +470,7 @@ function restoreUserSession(req, res, { refresh = false } = {}) {
   return {
     id: user.id,
     username: user.username,
+    familyId: user.family_id || "",
   };
 }
 
@@ -689,6 +738,44 @@ function selectMoodOption({ moodKey, customMoodId, userId }) {
   return DEFAULT_MOODS[moodKey] || null;
 }
 
+function generateInviteCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  const bytes = crypto.randomBytes(6);
+  for (let i = 0; i < 6; i++) {
+    code += chars[bytes[i] % chars.length];
+  }
+  return code;
+}
+
+function getFamilyById(familyId) {
+  if (!familyId) return null;
+  return db.prepare("SELECT id, name, invite_code, created_by, created_at FROM families WHERE id = ?").get(familyId);
+}
+
+function getFamilyByInviteCode(code) {
+  return db.prepare("SELECT id, name, invite_code, created_by, created_at FROM families WHERE invite_code = ?").get(code);
+}
+
+function getFamilyMembers(familyId) {
+  if (!familyId) return [];
+  return db
+    .prepare(
+      `
+        SELECT u.id, u.username, u.family_id, u.created_at
+        FROM users u
+        WHERE u.family_id = ?
+        ORDER BY datetime(u.created_at) ASC
+      `
+    )
+    .all(familyId);
+}
+
+function getFamilyMemberIds(familyId) {
+  if (!familyId) return [];
+  return getFamilyMembers(familyId).map((m) => m.id);
+}
+
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, database: dbPath });
 });
@@ -706,7 +793,7 @@ app.get("/api/auth/session", (req, res) => {
   const user = restoreUserSession(req, res, { refresh: true });
   res.json({
     authenticated: Boolean(user),
-    user: user ? { id: user.id, username: user.username } : null,
+    user: user ? { id: user.id, username: user.username, familyId: user.familyId || "" } : null,
   });
 });
 
@@ -733,15 +820,16 @@ app.post("/api/auth/register", (req, res) => {
     id: randomId(),
     username,
     passwordHash: hashPassword(password),
+    passwordVersion: 1,
     createdAt: nowIso(),
   };
 
   db.prepare(
     `
-      INSERT INTO users (id, username, password_hash, created_at)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO users (id, username, password_hash, password_version, created_at)
+      VALUES (?, ?, ?, ?, ?)
     `
-  ).run(user.id, user.username, user.passwordHash, user.createdAt);
+  ).run(user.id, user.username, user.passwordHash, user.passwordVersion, user.createdAt);
 
   writeCookies(res, [setCookie(res, USER_COOKIE, createUserSessionCookie(user), USER_SESSION_SECONDS)]);
   res.status(201).json({
@@ -749,6 +837,7 @@ app.post("/api/auth/register", (req, res) => {
     user: {
       id: user.id,
       username: user.username,
+      familyId: "",
     },
   });
 });
@@ -763,12 +852,20 @@ app.post("/api/auth/login", (req, res) => {
     return;
   }
 
-  writeCookies(res, [setCookie(res, USER_COOKIE, createUserSessionCookie(user), USER_SESSION_SECONDS)]);
+  writeCookies(res, [
+    setCookie(
+      res,
+      USER_COOKIE,
+      createUserSessionCookie({ id: user.id, username: user.username, passwordVersion: user.password_version || 1 }),
+      USER_SESSION_SECONDS
+    ),
+  ]);
   res.json({
     authenticated: true,
     user: {
       id: user.id,
       username: user.username,
+      familyId: user.family_id || "",
     },
   });
 });
@@ -776,6 +873,264 @@ app.post("/api/auth/login", (req, res) => {
 app.post("/api/auth/logout", (_req, res) => {
   writeCookies(res, [clearCookie(res, USER_COOKIE)]);
   res.json({ ok: true });
+});
+
+// ── Family space APIs ────────────────────────────────────────────────────────
+
+app.get("/api/family", requireUser, (req, res) => {
+  const user = getUserById(req.user.id);
+  const familyId = user?.family_id;
+  if (!familyId) {
+    res.json({ family: null, members: [] });
+    return;
+  }
+  const family = getFamilyById(familyId);
+  const members = getFamilyMembers(familyId);
+  res.json({
+    family: family
+      ? {
+          id: family.id,
+          name: family.name,
+          inviteCode: family.invite_code,
+          createdBy: family.created_by,
+          createdAt: family.created_at,
+        }
+      : null,
+    members: members.map((m) => ({ id: m.id, username: m.username })),
+  });
+});
+
+app.post("/api/family", requireUser, (req, res) => {
+  const name = String(req.body?.name || "").trim();
+  if (!name || name.length > 20) {
+    res.status(400).json({ error: "家庭名称请控制在 1 到 20 个字符。" });
+    return;
+  }
+
+  const user = getUserById(req.user.id);
+  if (user?.family_id) {
+    res.status(400).json({ error: "你已经在家庭空间中，请先退出当前家庭。" });
+    return;
+  }
+
+  let inviteCode = generateInviteCode();
+  // Ensure uniqueness (very unlikely collision, but be safe)
+  let attempts = 0;
+  while (getFamilyByInviteCode(inviteCode) && attempts < 10) {
+    inviteCode = generateInviteCode();
+    attempts += 1;
+  }
+
+  const familyId = randomId();
+  const createdAt = nowIso();
+
+  db.prepare(
+    "INSERT INTO families (id, name, invite_code, created_by, created_at) VALUES (?, ?, ?, ?, ?)"
+  ).run(familyId, name, inviteCode, req.user.id, createdAt);
+
+  db.prepare("UPDATE users SET family_id = ? WHERE id = ?").run(familyId, req.user.id);
+
+  res.status(201).json({
+    family: {
+      id: familyId,
+      name,
+      inviteCode,
+      createdBy: req.user.id,
+      createdAt,
+    },
+    members: [{ id: req.user.id, username: req.user.username }],
+  });
+});
+
+app.post("/api/family/join", requireUser, (req, res) => {
+  const code = String(req.body?.inviteCode || "").trim().toUpperCase();
+  if (!code || code.length < 4) {
+    res.status(400).json({ error: "请输入有效的邀请码。" });
+    return;
+  }
+
+  const user = getUserById(req.user.id);
+  if (user?.family_id) {
+    res.status(400).json({ error: "你已经在家庭空间中，请先退出当前家庭。" });
+    return;
+  }
+
+  const family = getFamilyByInviteCode(code);
+  if (!family) {
+    res.status(404).json({ error: "邀请码无效或不存在。" });
+    return;
+  }
+
+  db.prepare("UPDATE users SET family_id = ? WHERE id = ?").run(family.id, req.user.id);
+
+  const members = getFamilyMembers(family.id);
+  res.json({
+    family: {
+      id: family.id,
+      name: family.name,
+      inviteCode: family.invite_code,
+      createdBy: family.created_by,
+      createdAt: family.created_at,
+    },
+    members: members.map((m) => ({ id: m.id, username: m.username })),
+  });
+});
+
+app.post("/api/family/leave", requireUser, (req, res) => {
+  const user = getUserById(req.user.id);
+  if (!user?.family_id) {
+    res.status(400).json({ error: "你当前不在任何家庭空间中。" });
+    return;
+  }
+
+  const family = getFamilyById(user.family_id);
+  db.prepare("UPDATE users SET family_id = NULL WHERE id = ?").run(req.user.id);
+
+  // If creator leaves and no one else is in the family, delete the family
+  if (family && family.created_by === req.user.id) {
+    const remaining = db.prepare("SELECT COUNT(*) AS count FROM users WHERE family_id = ?").get(family.id).count;
+    if (remaining === 0) {
+      db.prepare("DELETE FROM families WHERE id = ?").run(family.id);
+    }
+  }
+
+  res.json({ ok: true });
+});
+
+app.post("/api/family/regenerate-code", requireUser, (req, res) => {
+  const user = getUserById(req.user.id);
+  if (!user?.family_id) {
+    res.status(400).json({ error: "你当前不在任何家庭空间中。" });
+    return;
+  }
+
+  const family = getFamilyById(user.family_id);
+  if (!family || family.created_by !== req.user.id) {
+    res.status(403).json({ error: "只有家庭创建者才能重新生成邀请码。" });
+    return;
+  }
+
+  let inviteCode = generateInviteCode();
+  let attempts = 0;
+  while (getFamilyByInviteCode(inviteCode) && attempts < 10) {
+    inviteCode = generateInviteCode();
+    attempts += 1;
+  }
+
+  db.prepare("UPDATE families SET invite_code = ? WHERE id = ?").run(inviteCode, family.id);
+
+  res.json({
+    family: {
+      id: family.id,
+      name: family.name,
+      inviteCode,
+      createdBy: family.created_by,
+      createdAt: family.created_at,
+    },
+  });
+});
+
+// ── Password management APIs ─────────────────────────────────────────────────
+
+app.post("/api/auth/change-password", requireUser, (req, res) => {
+  const oldPassword = String(req.body?.oldPassword || "");
+  const newPassword = String(req.body?.newPassword || "");
+
+  if (!validatePassword(newPassword)) {
+    res.status(400).json({ error: "新密码长度请控制在 6 到 64 位之间。" });
+    return;
+  }
+
+  const user = getUserById(req.user.id);
+  if (!user || !verifyPassword(oldPassword, user.password_hash)) {
+    res.status(401).json({ error: "当前密码不正确。" });
+    return;
+  }
+
+  const newHash = hashPassword(newPassword);
+  const newVersion = (user.password_version || 1) + 1;
+  db.prepare("UPDATE users SET password_hash = ?, password_version = ? WHERE id = ?").run(newHash, newVersion, req.user.id);
+
+  // Issue a fresh cookie with the new password version
+  writeCookies(res, [
+    setCookie(
+      res,
+      USER_COOKIE,
+      createUserSessionCookie({ id: user.id, username: user.username, passwordVersion: newVersion }),
+      USER_SESSION_SECONDS
+    ),
+  ]);
+
+  res.json({ ok: true, message: "密码已修改，其他设备的登录状态将自动失效。" });
+});
+
+app.post("/api/auth/setup-security", requireUser, (req, res) => {
+  const question = String(req.body?.question || "").trim();
+  const answer = String(req.body?.answer || "").trim();
+
+  if (!question || question.length > 60) {
+    res.status(400).json({ error: "请输入密保问题（最多 60 个字符）。" });
+    return;
+  }
+  if (!answer || answer.length > 60) {
+    res.status(400).json({ error: "请输入密保答案（最多 60 个字符）。" });
+    return;
+  }
+
+  const answerHash = hashPassword(answer.toLowerCase());
+  db.prepare("UPDATE users SET security_question = ?, security_answer_hash = ? WHERE id = ?").run(question, answerHash, req.user.id);
+
+  res.json({ ok: true });
+});
+
+app.get("/api/auth/security-question", (req, res) => {
+  const username = normalizeUsername(req.query.username);
+  if (!username) {
+    res.status(400).json({ error: "请输入用户名。" });
+    return;
+  }
+  const user = getUserByUsername(username);
+  if (!user || !user.security_question) {
+    res.status(404).json({ error: "该账号未设置密保问题，无法找回密码。" });
+    return;
+  }
+  res.json({ question: user.security_question });
+});
+
+app.post("/api/auth/reset-password", (req, res) => {
+  const username = normalizeUsername(req.body?.username);
+  const answer = String(req.body?.answer || "").trim();
+  const newPassword = String(req.body?.newPassword || "");
+
+  if (!username) {
+    res.status(400).json({ error: "请输入用户名。" });
+    return;
+  }
+  if (!answer) {
+    res.status(400).json({ error: "请输入密保答案。" });
+    return;
+  }
+  if (!validatePassword(newPassword)) {
+    res.status(400).json({ error: "新密码长度请控制在 6 到 64 位之间。" });
+    return;
+  }
+
+  const user = getUserByUsername(username);
+  if (!user || !user.security_answer_hash) {
+    res.status(404).json({ error: "用户不存在或未设置密保。" });
+    return;
+  }
+
+  if (!verifyPassword(answer.toLowerCase(), user.security_answer_hash)) {
+    res.status(401).json({ error: "密保答案不正确。" });
+    return;
+  }
+
+  const newHash = hashPassword(newPassword);
+  const newVersion = (user.password_version || 1) + 1;
+  db.prepare("UPDATE users SET password_hash = ?, password_version = ? WHERE id = ?").run(newHash, newVersion, user.id);
+
+  res.json({ ok: true, message: "密码已重置，请使用新密码登录。" });
 });
 
 app.get("/api/custom-moods", requireUser, (req, res) => {
@@ -1255,7 +1610,13 @@ app.post("/api/admin/logout", (_req, res) => {
 });
 
 app.get("/api/admin/session", (req, res) => {
-  res.json({ authenticated: readAdminSession(req) });
+  const isAdmin = readAdminSession(req);
+  const user = restoreUserSession(req, res, { refresh: true });
+  res.json({
+    authenticated: Boolean(isAdmin && user),
+    adminOnly: isAdmin,
+    user: user ? { id: user.id, username: user.username, familyId: user.familyId } : null,
+  });
 });
 
 app.get("/api/admin/app-update", requireAdmin, (_req, res) => {
@@ -1309,16 +1670,34 @@ app.post("/api/admin/app-update", requireAdmin, (req, res) => {
   res.status(201).json({ update });
 });
 
-app.get("/api/admin/moods", requireAdmin, (req, res) => {
+app.get("/api/admin/moods", requireAdminPlusUser, (req, res) => {
   const status = req.query.status === "ignored" ? "ignored" : req.query.status === "pending" ? "pending" : "all";
   const requestedLimit = Number(req.query.limit || (status === "pending" ? 60 : 100));
   const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(200, requestedLimit)) : 60;
-  const whereClause =
+
+  // Filter by family members
+  const familyId = req.user.familyId;
+  let familyFilter = "";
+  const familyParams = [];
+  if (familyId) {
+    const memberIds = getFamilyMemberIds(familyId);
+    if (memberIds.length > 0) {
+      familyFilter = ` AND m.user_id IN (${memberIds.map(() => "?").join(", ")})`;
+      familyParams.push(...memberIds);
+    } else {
+      // No members (shouldn't happen), return empty
+      res.json({ items: [], limit });
+      return;
+    }
+  }
+
+  const statusFilter =
     status === "pending"
-      ? "WHERE m.reply_status = 'pending'"
+      ? "AND m.reply_status = 'pending'"
       : status === "ignored"
-        ? "WHERE m.reply_status = 'ignored'"
+        ? "AND m.reply_status = 'ignored'"
         : "";
+
   const rows = db
     .prepare(
       `
@@ -1337,21 +1716,22 @@ app.get("/api/admin/moods", requireAdmin, (req, res) => {
         FROM moods m
         LEFT JOIN users u ON u.id = m.user_id
         LEFT JOIN mood_replies mr ON mr.mood_id = m.id
-        ${whereClause}
+        WHERE 1=1 ${familyFilter} ${statusFilter}
         GROUP BY m.id, m.user_id, m.mood_key, m.label, m.icon, m.created_at, m.replied_at, m.reply_status, u.username
         ORDER BY datetime(m.created_at) DESC
         LIMIT ?
       `
       )
-      .all(limit);
+    .all(...familyParams, limit);
 
     res.json({
       items: rows.map((row) => serializeMoodSummary(row)),
       limit,
+      familyId: familyId || null,
     });
   });
 
-app.get("/api/admin/moods/:id", requireAdmin, (req, res) => {
+app.get("/api/admin/moods/:id", requireAdminPlusUser, (req, res) => {
   const row = db
     .prepare(
       `
@@ -1387,7 +1767,7 @@ app.get("/api/admin/moods/:id", requireAdmin, (req, res) => {
   });
 });
 
-app.post("/api/admin/moods/:id/replies", requireAdmin, (req, res) => {
+app.post("/api/admin/moods/:id/replies", requireAdminPlusUser, (req, res) => {
   const content = String(req.body?.content || "").trim();
   if (!content) {
     res.status(400).json({ error: "请输入回复内容。" });
@@ -1455,7 +1835,7 @@ app.post("/api/admin/moods/:id/replies", requireAdmin, (req, res) => {
   });
 });
 
-app.post("/api/admin/moods/:id/status", requireAdmin, (req, res) => {
+app.post("/api/admin/moods/:id/status", requireAdminPlusUser, (req, res) => {
   const replyStatus = String(req.body?.replyStatus || "").trim();
   if (!["pending", "ignored"].includes(replyStatus)) {
     res.status(400).json({ error: "Invalid reply status." });
@@ -1515,7 +1895,7 @@ app.post("/api/admin/moods/:id/status", requireAdmin, (req, res) => {
   });
 });
 
-app.delete("/api/admin/moods/history", requireAdmin, (_req, res) => {
+app.delete("/api/admin/moods/history", requireAdminPlusUser, (_req, res) => {
   db.prepare(`DELETE FROM mood_replies`).run();
   db.prepare(`DELETE FROM moods`).run();
   res.json({ ok: true });
